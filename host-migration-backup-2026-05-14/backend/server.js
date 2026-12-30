@@ -1,3 +1,4 @@
+import {initializeBilling} from './services/billingStartup.js'
 import {receiveDelivery} from './services/delivery.js'
 import {billingWorker} from './services/stripeService.js'
 import {track} from './services/activity.js'
@@ -232,7 +233,9 @@ if (publicLeadRoutesEnabled) {
 app.use("/leads", leadRoutes);
 
 // Health check
+let billingReady = false;
 app.get("/api/health", (req, res) => {
+  if (!billingReady) return res.status(503).json({ status: "starting" });
   res.json({ status: "ok", timestamp: new Date().toISOString() });
 });
 
@@ -556,7 +559,7 @@ async function ensureOperationalTables() {
 }
 
 async function runStartupTasks() {
-  await connectMongo().catch(err => {
+  connectMongo().catch(err => {
     console.warn("MongoDB startup connection skipped:", err.message);
   });
 
@@ -564,8 +567,11 @@ async function runStartupTasks() {
     await ensureBaseSchema();
     await ensureUserAccountSchema();
     await ensureOperationalTables();
-    await query(readFileSync(join(__dirname,"migrations/protection.sql"),"utf8"));
-    setInterval(()=>billingWorker().catch(()=>console.warn('Billing worker retry pending')),60000).unref()
+    await initializeBilling();
+    billingReady = true;
+    if (!process.env.RAILWAY_ENVIRONMENT_NAME || process.env.RAILWAY_ENVIRONMENT_NAME === "production" || process.env.BILLING_MAIL_ENABLED === "true") {
+      setInterval(() => billingWorker().catch(() => console.warn("Billing worker retry pending")), 60000).unref();
+    }
     await ensureMarketplaceSchema();
     console.log("User account schema ready");
   } catch (err) {

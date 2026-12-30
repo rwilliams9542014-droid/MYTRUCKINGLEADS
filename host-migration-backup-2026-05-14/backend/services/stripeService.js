@@ -1046,7 +1046,7 @@ export async function billingWorker() {
   await query("DELETE FROM billing_codes WHERE expires<now()");
   await query("DELETE FROM billing_quotes WHERE expires<now()");
   const failed = await query(
-    "SELECT id FROM stripe_webhook_events WHERE (status='failed' OR status='processing') AND processed_at<now()-interval '10 minutes' AND created_at>now()-interval '29 days' ORDER BY processed_at LIMIT 10",
+    "SELECT id FROM stripe_webhook_events WHERE (status='failed' OR status='processing') AND processed_at<now()-interval '10 minutes' AND created_at>now()-interval '29 days' AND processed_at >= (SELECT installed_at FROM billing_install WHERE singleton) ORDER BY processed_at LIMIT 10",
   );
   for (const { id } of failed.rows) {
     try {

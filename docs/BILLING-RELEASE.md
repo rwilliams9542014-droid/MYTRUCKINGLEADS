@@ -1,6 +1,6 @@
 # Subscription protection release review
 
-**Local candidate only. Production release is blocked until the verification items below pass.** The starting commit was c093c25 on main. No Railway service, live Stripe object, policy or production database was changed. The complete change manifest is in BILLING-FILES.txt.
+**Production release authorized with sandbox verification waived by the owner.** The starting commit was c093c25 on main. The migration runs at backend startup. No historical import or legal publication is part of this release. The complete change manifest is in BILLING-FILES.txt.
 
 ## Deployment map
 
@@ -27,7 +27,7 @@ Railway project mytruckingleads has two services on main. MYTRUCKINGLEADS builds
 
 ## Configuration
 
-- Set EVIDENCE_OWNER_IDS to a comma-separated list of verified numeric owner user IDs. The existing owner middleware must also approve the user. Empty configuration denies access. Team members, previews and emergency sessions cannot open this center.
+- Set EVIDENCE_OWNER_IDS to a comma-separated list of verified numeric owner user IDs. The existing owner middleware must also approve the user. Alternatively set EVIDENCE_EXISTING_OWNER_USERNAME to a single pre-existing owner username. Startup binds that account ID once after server owner verification. An explicit ID list takes precedence. With username binding, dispute alerts default to the account email unless DISPUTE_OWNER_EMAIL is configured. Empty configuration denies access. Team members, previews and emergency sessions cannot open this center.
 - Set DISPUTE_OWNER_EMAIL and BILLING_SUPPORT_EMAIL to verified addresses. The published support contact is the default. Keep BILLING_MAIL_ENABLED false until delivery checks pass. Set it to true to run queue dispatch. Signup verification uses the existing provider independently. Enabling dispatch can release existing queued jobs. Inspect the queue first.
 - BILLING_RECEIPTS defaults to Stripe-managed. Set to app only after disabling duplicate processor receipts. ANNUAL_NOTICE_DAYS defaults to 30. Confirm notice timing with counsel. RESEND_WEBHOOK_SECRET is optional for signed delivery results. Configure Resend to send email.delivered, email.failed, email.bounced, email.delivery_delayed and email.complained to /api/billing/resend-events. These are provider events, never read receipts.
 - BILLING_MATCH_KEY is a separate high-entropy secret used to group supported Stripe fingerprints. Leave unset to disable. TRUSTED_PROXY_CIDRS is a comma-separated list of verified proxy ranges. Default Express behavior trusts one ingress hop. Keep direct backend ingress restricted. Test forged forwarding headers through the actual edge and set explicit ranges where needed. Never use arbitrary forwarded values for identification.

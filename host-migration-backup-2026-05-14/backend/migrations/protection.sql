@@ -1,4 +1,11 @@
 BEGIN;
+CREATE TABLE IF NOT EXISTS billing_install (
+ singleton boolean PRIMARY KEY CHECK (singleton), installed_at timestamptz NOT NULL DEFAULT now()
+);
+INSERT INTO billing_install(singleton) VALUES(true) ON CONFLICT DO NOTHING;
+CREATE TABLE IF NOT EXISTS billing_owner_binding (
+ singleton boolean PRIMARY KEY CHECK (singleton), user_id bigint NOT NULL UNIQUE
+);
 ALTER TABLE subscription_consents ADD COLUMN IF NOT EXISTS proof jsonb;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS billing_verified_at timestamptz;
 CREATE TABLE IF NOT EXISTS policy_archive(hash text PRIMARY KEY, document text NOT NULL, archived timestamptz DEFAULT now());
