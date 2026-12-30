@@ -1,3 +1,4 @@
+import {CustomerBilling} from '@/components/BillingCenter'
 import { useEffect, useState } from "react";
 import { Card, Button, Input, Badge } from "@/components/ui";
 import { useAuth } from "@/hooks/useAuth";
@@ -92,7 +93,7 @@ export default function SettingsPage() {
     setSubscriptionError("");
 
     const confirmed = window.confirm(
-      "Cancel your free trial or subscription? If you are in a trial, it will be canceled before billing starts. If you have a paid subscription, access continues until the end of the current billing period when Stripe allows it."
+      "Cancel your free trial or subscription? If you are in a trial, it will be canceled before billing starts. If you have a paid subscription, access continues until the end of the current billing period when Stripe allows it. This stops future renewals and does not request a refund."
     );
     if (!confirmed) return;
 
@@ -229,7 +230,7 @@ export default function SettingsPage() {
           <Card>
             <div className="flex items-start justify-between">
               <div>
-                <h2 className="text-lg font-semibold text-white">Current Plan</h2>
+                <h2 className="text-lg font-semibold text-white">Subscription &amp; Billing</h2>
                 <p className="text-navy-400 text-sm mt-1">{user?.subscriptionStatus || user?.subscription_status || "Data unavailable."}</p>
               </div>
               <Badge variant="brand">{user?.plan || "Data unavailable"}</Badge>
@@ -248,7 +249,7 @@ export default function SettingsPage() {
                     loading={portalLoading}
                     onClick={openBillingPortal}
                   >
-                    Manage Billing
+                    Manage subscription / update payment method
                   </Button>
                   <Button
                     variant="danger"
@@ -263,6 +264,7 @@ export default function SettingsPage() {
                 </div>
               </div>
             </div>
+            <CustomerBilling refresh={subscriptionMessage}/>
             <div className="mt-4 rounded-xl border border-warning-500/20 bg-warning-500/10 p-4">
               <p className="text-sm font-medium text-warning-200">Cancel anytime</p>
               <p className="mt-1 text-xs leading-relaxed text-navy-300">

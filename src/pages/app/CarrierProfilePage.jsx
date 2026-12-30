@@ -1,3 +1,4 @@
+import {reportView} from '@/lib/activity'
 import { useEffect, useMemo, useState } from "react";
 import { useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { Badge, Button } from "@/components/ui";
@@ -632,6 +633,7 @@ function ContactNumbersSection({ numbers = [], onStatus }) {
   async function copyValue(value, label) {
     try {
       await navigator.clipboard.writeText(value);
+      reportView('contact.view');
       onStatus?.(`${label} copied.`);
     } catch {
       onStatus?.("Copy failed. Your browser may not allow clipboard access.");

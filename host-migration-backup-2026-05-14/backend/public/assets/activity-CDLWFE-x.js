@@ -1,0 +1,1 @@
+import{n as e}from"./api-BY7oBSuY.js";function t(t,n){return e(`/api/billing/view`,{method:`POST`,body:JSON.stringify({kind:t,count:n})}).catch(()=>{})}export{t};

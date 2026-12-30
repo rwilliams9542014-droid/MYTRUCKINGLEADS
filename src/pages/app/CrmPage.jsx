@@ -1,3 +1,4 @@
+import {reportView} from '@/lib/activity'
 import { useEffect, useMemo, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { Badge, Card } from "@/components/ui";
@@ -264,6 +265,7 @@ export default function CrmPage() {
     link.href = url;
     link.download = "mytruckingleads-crm-selected.csv";
     link.click();
+    reportView('export.csv',rows.length)
     URL.revokeObjectURL(url);
   }
 

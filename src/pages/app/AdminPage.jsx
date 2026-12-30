@@ -1,3 +1,4 @@
+import BillingCenter from '@/components/BillingCenter'
 import { useEffect, useMemo, useState } from "react";
 import { Navigate } from "react-router-dom";
 import { Badge, Button, Card } from "@/components/ui";
@@ -446,6 +447,7 @@ export default function AdminPage() {
 
   return (
     <div className="min-h-screen space-y-6 bg-zinc-950 text-zinc-100 animate-fade-in">
+      <BillingCenter/>
       <div className="rounded-2xl border border-zinc-800 bg-zinc-900 p-5 shadow-[0_20px_70px_rgba(0,0,0,0.35)]">
         <div className="flex flex-col gap-5 xl:flex-row xl:items-center xl:justify-between">
           <div className="min-w-0">

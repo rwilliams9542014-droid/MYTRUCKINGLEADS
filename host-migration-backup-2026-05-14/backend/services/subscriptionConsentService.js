@@ -2,8 +2,8 @@ import { query } from "../config/db.js";
 import { ValidationError } from "../middleware/errorHandler.js";
 import { PLAN_DETAILS, normalizePlan } from "../utils/planAccess.js";
 
-export const TERMS_VERSION = "2026-06-03";
-export const PRIVACY_VERSION = "2026-06-03";
+export const TERMS_VERSION = "2026-05-25";
+export const PRIVACY_VERSION = "2026-05-25";
 export const SUBSCRIPTION_AGREEMENT_VERSION = "2026-06-03";
 
 export function requireSubscriptionConsent(input = {}) {
@@ -70,13 +70,10 @@ export async function recordSubscriptionConsent({
   req
 }) {
   requireSubscriptionConsent(consent);
-  const terms = getSubscriptionConsentTerms(plan, billingCycle);
+  if (!req.proof) throw new ValidationError("Review billing terms first");
+  const terms = req.proof.terms;
   const acceptedAt = new Date().toISOString();
-  const ipAddress =
-    req?.headers?.["x-forwarded-for"]?.split(",")[0]?.trim() ||
-    req?.ip ||
-    req?.socket?.remoteAddress ||
-    null;
+  const ipAddress = req.ip;
   const userAgent = req?.headers?.["user-agent"] ? String(req.headers["user-agent"]).slice(0, 1000) : null;
 
   const result = await query(
@@ -85,14 +82,14 @@ export async function recordSubscriptionConsent({
        trial_days, trial_start_at, trial_end_at, first_billing_at,
        terms_version, privacy_version, subscription_agreement_version,
        accepted_terms, accepted_privacy, accepted_subscription_agreement,
-       accepted_at, ip_address, user_agent, created_at
+       accepted_at, ip_address, user_agent, created_at, proof
      )
      VALUES (
        $1, $2, $3, $4, $5, $6,
        $7, $8, $9, $10,
        $11, $12, $13,
        true, true, true,
-       $14, $15, $16, NOW()
+       $14, $15, $16, NOW(), $17
      )
      RETURNING *`,
     [
@@ -111,7 +108,7 @@ export async function recordSubscriptionConsent({
       terms.subscriptionAgreementVersion,
       acceptedAt,
       ipAddress,
-      userAgent
+      userAgent, req.proof
     ]
   );
 
@@ -123,7 +120,7 @@ export async function attachCheckoutSessionToConsent(consentId, checkoutSessionI
   const result = await query(
     `UPDATE subscription_consents
      SET checkout_session_id = $2
-     WHERE id = $1
+     WHERE id = $1 AND (checkout_session_id IS NULL OR checkout_session_id=$2)
      RETURNING *`,
     [consentId, checkoutSessionId]
   );
@@ -140,7 +137,9 @@ export async function attachStripeIdsToConsent({ consentId, userId, stripeCustom
   } else if (checkoutSessionId) {
     values.push(checkoutSessionId);
     conditions.push(`checkout_session_id = $${values.length}`);
-  } else if (userId) {
+  }
+  if (!conditions.length) return null;
+  if (userId) {
     values.push(Number(userId));
     conditions.push(`user_id = $${values.length}`);
   }
@@ -154,8 +153,8 @@ export async function attachStripeIdsToConsent({ consentId, userId, stripeCustom
 
   const result = await query(
     `UPDATE subscription_consents
-     SET stripe_customer_id = COALESCE($${customerIndex}, stripe_customer_id),
-         stripe_subscription_id = COALESCE($${subscriptionIndex}, stripe_subscription_id)
+     SET stripe_customer_id = COALESCE(stripe_customer_id, $${customerIndex}),
+         stripe_subscription_id = COALESCE(stripe_subscription_id, $${subscriptionIndex})
      WHERE ${conditions.join(" AND ")}
      RETURNING *`,
     values

@@ -1,3 +1,6 @@
+import {receiveDelivery} from './services/delivery.js'
+import {billingWorker} from './services/stripeService.js'
+import {track} from './services/activity.js'
 import dotenv from "dotenv";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
@@ -47,7 +50,7 @@ import { startRenewalUpdateCron } from "./cron/renewalUpdateCron.js";
 import { ensureMarketplaceSchema } from "./services/marketplaceSchemaService.js";
 
 const app = express();
-app.set("trust proxy", 1);
+app.set("trust proxy", process.env.TRUSTED_PROXY_CIDRS?.split(",") || 1);
 
 const PORT = process.env.PORT || 4000;
 const publicDir = join(__dirname, "public");
@@ -155,7 +158,7 @@ const limiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false
 });
-app.use("/api/", limiter);
+
 
 // Cookie parsing for JWT authentication
 app.use(cookieParser());
@@ -169,6 +172,8 @@ app.post(
   handleStripeWebhook
 );
 
+app.post('/api/billing/resend-events',express.raw({type:'application/json',limit:'256kb'}),receiveDelivery)
+app.use("/api/", limiter);
 // Body parsing with size limits
 app.use(express.json({ limit: "10mb" }));
 app.use(express.urlencoded({ limit: "10mb", extended: true }));
@@ -190,6 +195,7 @@ app.use((req, res, next) => {
 });
 
 // Routes
+app.use(track);
 app.use("/api/auth", authRoutes);
 app.use("/api/billing", billingRoutes);
 app.use("/api/carrier", carrierRoutes);
@@ -558,6 +564,8 @@ async function runStartupTasks() {
     await ensureBaseSchema();
     await ensureUserAccountSchema();
     await ensureOperationalTables();
+    await query(readFileSync(join(__dirname,"migrations/protection.sql"),"utf8"));
+    setInterval(()=>billingWorker().catch(()=>console.warn('Billing worker retry pending')),60000).unref()
     await ensureMarketplaceSchema();
     console.log("User account schema ready");
   } catch (err) {

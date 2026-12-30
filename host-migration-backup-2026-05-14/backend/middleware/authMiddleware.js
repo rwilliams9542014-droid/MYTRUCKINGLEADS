@@ -25,7 +25,7 @@ function extractToken(req) {
 
 async function loadUserForRequest(userId, req) {
   const userResult = await query(
-    `SELECT id, plan, lead_state, lead_states, role, subscription_status, subscription_expires_at,
+    `SELECT id, email, username, plan, lead_state, lead_states, role, subscription_status, subscription_expires_at,
             account_status, frozen_at, frozen_by, frozen_reason,
             trial_ends_at, daily_profile_views, daily_contact_views,
             daily_saved_prospects, last_usage_reset_at,
@@ -45,11 +45,11 @@ async function loadUserForRequest(userId, req) {
   const status = String(user.subscription_status || "").toLowerCase();
   if (!["active", "trialing"].includes(status)) {
     if (syncUserId === user.id) {
-      user = await syncUserSubscriptionFromStripe(user.id) || user;
+      user = {...user,...await syncUserSubscriptionFromStripe(user.id)};
     } else {
       await syncUserSubscriptionFromStripe(syncUserId).catch(() => null);
       const refreshedUser = await query(
-        `SELECT id, plan, lead_state, lead_states, role, subscription_status, subscription_expires_at,
+        `SELECT id, email, username, plan, lead_state, lead_states, role, subscription_status, subscription_expires_at,
                 account_status, frozen_at, frozen_by, frozen_reason,
                 trial_ends_at, daily_profile_views, daily_contact_views,
                 daily_saved_prospects, last_usage_reset_at,
@@ -87,6 +87,7 @@ async function loadUserForRequest(userId, req) {
 
 function assignRequestUser(req, res, user) {
   req.user = {
+    billingOwner:isOwnerUser(user),
     id: user.id,
     plan: user.plan,
     lead_state: user.lead_state,

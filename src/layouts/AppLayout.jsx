@@ -1,3 +1,5 @@
+import {reportView} from '@/lib/activity'
+import {useEffect as useViewEffect} from 'react'
 import { useState } from "react";
 import { Link, Outlet, useLocation } from "react-router-dom";
 import ScoutHelpButton from "@/components/ScoutHelpButton";
@@ -64,6 +66,10 @@ const navItems = [
 export function AppLayout() {
   const { user, signOut } = useAuth();
   const location = useLocation();
+  useViewEffect(()=>{
+    const page=location.pathname.slice(1)
+    if(['dashboard','lead-desk','settings'].includes(page))reportView(page)
+  },[location.pathname])
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
 

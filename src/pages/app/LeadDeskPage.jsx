@@ -1,3 +1,4 @@
+import {reportView} from '@/lib/activity'
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { Badge, Button, Card } from "@/components/ui";
@@ -773,6 +774,7 @@ export default function LeadDeskPage() {
     link.href = url;
     link.download = `mytruckingleads-${type}-${today}.csv`;
     link.click();
+    reportView('export.csv',rowsToExport.length);
     URL.revokeObjectURL(url);
     setSaveMessage(`Exported ${rowsToExport.length} carrier${rowsToExport.length === 1 ? "" : "s"}.`);
   }

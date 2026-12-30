@@ -1,40 +1,46 @@
+import { disclosure, selection, saveQuote } from "./disclosure.js";
+import { getSubscriptionConsentTerms } from "./subscriptionConsentService.js";
 import crypto from "crypto";
 import bcrypt from "bcryptjs";
 import Stripe from "stripe";
 import { query } from "../config/db.js";
-import { sendSubscriptionConfirmation, sendPaymentFailedNotification } from "./emailService.js";
+import { persist, reconcileLinks } from "./ledger.js";
+import { drain } from "./notices.js";
 import { PLAN_DETAILS, normalizePlan } from "../utils/planAccess.js";
 import {
   attachStripeIdsToConsent,
-  consentMetadata
+  consentMetadata,
 } from "./subscriptionConsentService.js";
 
-const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
+export const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
 
 const PRICE_IDS = {
   monthly: {
-    pro: process.env.STRIPE_PRICE_PRODUCER_PRO_MONTHLY || process.env.STRIPE_PRICE_PRO_MONTHLY || process.env.STRIPE_PRICE_PRO || process.env.STRIPE_PRICE_STATE_PROSPECTING || "price_1TjmGEBnjyIb4922bRdHbYyE"
+    pro:
+      process.env.STRIPE_PRICE_PRODUCER_PRO_MONTHLY ||
+      process.env.STRIPE_PRICE_PRO_MONTHLY ||
+      process.env.STRIPE_PRICE_PRO ||
+      process.env.STRIPE_PRICE_STATE_PROSPECTING ||
+      "price_1TjmGEBnjyIb4922bRdHbYyE",
   },
   annual: {
-    pro: process.env.STRIPE_PRICE_PRODUCER_PRO_ANNUAL || process.env.STRIPE_PRICE_PRO_ANNUAL || "price_producer_pro_149990"
-  }
+    pro:
+      process.env.STRIPE_PRICE_PRODUCER_PRO_ANNUAL ||
+      process.env.STRIPE_PRICE_PRO_ANNUAL ||
+      "price_producer_pro_149990",
+  },
 };
 
 const ADD_ON_PRICE_IDS = {
-  additionalState: process.env.STRIPE_PRICE_ADDITIONAL_STATE_MONTHLY || process.env.STRIPE_PRICE_ADDITIONAL_STATE || "price_1TjmHyBnjyIb4922OR209gG3",
-  additionalUser: process.env.STRIPE_PRICE_ADDITIONAL_USER_MONTHLY || process.env.STRIPE_PRICE_ADDITIONAL_USER || "price_1TjmIQBnjyIb4922R35OllOb"
+  additionalState:
+    process.env.STRIPE_PRICE_ADDITIONAL_STATE_MONTHLY ||
+    process.env.STRIPE_PRICE_ADDITIONAL_STATE ||
+    "price_1TjmHyBnjyIb4922OR209gG3",
+  additionalUser:
+    process.env.STRIPE_PRICE_ADDITIONAL_USER_MONTHLY ||
+    process.env.STRIPE_PRICE_ADDITIONAL_USER ||
+    "price_1TjmIQBnjyIb4922R35OllOb",
 };
-
-async function getWebhookEventStatus(eventId) {
-  const result = await query(
-    `SELECT status, processed_at < NOW() - INTERVAL '10 minutes' AS stale
-     FROM stripe_webhook_events
-     WHERE id = $1`,
-    [eventId]
-  );
-
-  return result.rows[0] || null;
-}
 
 async function recordWebhookEvent(event, status, message = null) {
   await query(
@@ -51,13 +57,15 @@ async function recordWebhookEvent(event, status, message = null) {
       Boolean(event.livemode),
       status,
       message ? String(message).slice(0, 500) : null,
-      event.created || Math.floor(Date.now() / 1000)
-    ]
+      event.created || Math.floor(Date.now() / 1000),
+    ],
   );
 }
 
 function normalizeBillingCycle(value) {
-  return String(value || "monthly").toLowerCase() === "annual" ? "annual" : "monthly";
+  return String(value || "monthly").toLowerCase() === "annual"
+    ? "annual"
+    : "monthly";
 }
 
 function getSubscriptionPeriodEnd(subscription) {
@@ -71,22 +79,26 @@ function getSubscriptionPeriodEnd(subscription) {
 }
 
 function normalizeStripeEmail(value) {
-  const email = String(value || "").trim().toLowerCase();
+  const email = String(value || "")
+    .trim()
+    .toLowerCase();
   return email && email.includes("@") ? email : null;
 }
 
 function fallbackNameFromEmail(email) {
   const localPart = String(email || "").split("@")[0] || "Customer";
-  return localPart
-    .replace(/[._-]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .replace(/\b\w/g, (char) => char.toUpperCase()) || "Customer";
+  return (
+    localPart
+      .replace(/[._-]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .replace(/\b\w/g, (char) => char.toUpperCase()) || "Customer"
+  );
 }
 
 function shouldBackfillLocalUser(subscriptionStatus) {
   return ["trialing", "active", "past_due", "incomplete"].includes(
-    String(subscriptionStatus || "").toLowerCase()
+    String(subscriptionStatus || "").toLowerCase(),
   );
 }
 
@@ -98,7 +110,10 @@ async function resolveStripeCustomer(customerReference) {
     const customer = await stripe.customers.retrieve(customerReference);
     return customer?.deleted ? null : customer;
   } catch (err) {
-    console.warn(`Stripe customer lookup skipped for ${customerReference}:`, err.message);
+    console.warn(
+      `Stripe customer lookup skipped for ${customerReference}:`,
+      err.message,
+    );
     return null;
   }
 }
@@ -109,20 +124,30 @@ async function syncUsersIdSequence() {
       pg_get_serial_sequence('users', 'id'),
       COALESCE((SELECT MAX(id) FROM users), 1),
       true
-    )`
+    )`,
   );
 }
 
-async function ensureLocalUserForSubscription(subscription, fallbackUserId = null) {
-  const metadataUserId = Number.parseInt(subscription.metadata?.userId || fallbackUserId, 10);
-  const preferredUserId = Number.isFinite(metadataUserId) ? metadataUserId : null;
+async function ensureLocalUserForSubscription(
+  subscription,
+  fallbackUserId = null,
+) {
+  const metadataUserId = Number.parseInt(
+    subscription.metadata?.userId || fallbackUserId,
+    10,
+  );
+  const preferredUserId = Number.isFinite(metadataUserId)
+    ? metadataUserId
+    : null;
   const customer = await resolveStripeCustomer(subscription.customer);
   const stripeCustomerId =
-    customer?.id || (typeof subscription.customer === "string" ? subscription.customer : null);
+    customer?.id ||
+    (typeof subscription.customer === "string" ? subscription.customer : null);
   const email =
     normalizeStripeEmail(customer?.email) ||
     normalizeStripeEmail(subscription.metadata?.customerEmail);
-  const name = String(customer?.name || "").trim() || fallbackNameFromEmail(email);
+  const name =
+    String(customer?.name || "").trim() || fallbackNameFromEmail(email);
   const phone = String(customer?.phone || "").trim() || null;
   const plan = getPlanFromPriceId(subscription.items?.data?.[0]?.price?.id);
   const subscriptionStatus = subscription.status || null;
@@ -133,7 +158,7 @@ async function ensureLocalUserForSubscription(subscription, fallbackUserId = nul
       `SELECT id, name, email, phone, stripe_customer_id, stripe_subscription_id
        FROM users
        WHERE id = $1`,
-      [preferredUserId]
+      [preferredUserId],
     );
     if (byId.rows.length > 0) {
       const updated = await query(
@@ -149,7 +174,16 @@ async function ensureLocalUserForSubscription(subscription, fallbackUserId = nul
              updated_at = NOW()
          WHERE id = $8
          RETURNING id, email, plan, subscription_status`,
-        [name, phone, stripeCustomerId, subscription.id, plan, subscriptionStatus, expiresAt, preferredUserId]
+        [
+          name,
+          phone,
+          stripeCustomerId,
+          subscription.id,
+          plan,
+          subscriptionStatus,
+          expiresAt,
+          preferredUserId,
+        ],
       );
       return updated.rows[0] || byId.rows[0];
     }
@@ -161,7 +195,7 @@ async function ensureLocalUserForSubscription(subscription, fallbackUserId = nul
        FROM users
        WHERE stripe_customer_id = $1
        LIMIT 1`,
-      [stripeCustomerId]
+      [stripeCustomerId],
     );
     if (byStripeCustomer.rows.length > 0) {
       const existingUser = byStripeCustomer.rows[0];
@@ -177,14 +211,24 @@ async function ensureLocalUserForSubscription(subscription, fallbackUserId = nul
              updated_at = NOW()
          WHERE id = $7
          RETURNING id, email, plan, subscription_status`,
-        [name, phone, subscription.id, plan, subscriptionStatus, expiresAt, existingUser.id]
+        [
+          name,
+          phone,
+          subscription.id,
+          plan,
+          subscriptionStatus,
+          expiresAt,
+          existingUser.id,
+        ],
       );
       return updated.rows[0] || existingUser;
     }
   }
 
   if (!email) {
-    console.warn(`Unable to backfill local user for subscription ${subscription.id}: missing email`);
+    console.warn(
+      `Unable to backfill local user for subscription ${subscription.id}: missing email`,
+    );
     return null;
   }
 
@@ -193,7 +237,7 @@ async function ensureLocalUserForSubscription(subscription, fallbackUserId = nul
      FROM users
      WHERE lower(email) = $1
      LIMIT 1`,
-    [email]
+    [email],
   );
   if (byEmail.rows.length > 0) {
     const existingUser = byEmail.rows[0];
@@ -210,14 +254,23 @@ async function ensureLocalUserForSubscription(subscription, fallbackUserId = nul
            updated_at = NOW()
        WHERE id = $8
        RETURNING id, email, plan, subscription_status`,
-      [name, phone, stripeCustomerId, subscription.id, plan, subscriptionStatus, expiresAt, existingUser.id]
+      [
+        name,
+        phone,
+        stripeCustomerId,
+        subscription.id,
+        plan,
+        subscriptionStatus,
+        expiresAt,
+        existingUser.id,
+      ],
     );
     return updated.rows[0] || existingUser;
   }
 
   const passwordHash = await bcrypt.hash(
     `stripe-recovered-${crypto.randomBytes(24).toString("hex")}`,
-    12
+    12,
   );
   const createdAt = subscription.created
     ? new Date(subscription.created * 1000).toISOString()
@@ -244,8 +297,8 @@ async function ensureLocalUserForSubscription(subscription, fallbackUserId = nul
         subscription.id,
         subscriptionStatus,
         expiresAt,
-        createdAt
-      ]
+        createdAt,
+      ],
     );
     await syncUsersIdSequence();
   } else {
@@ -267,19 +320,60 @@ async function ensureLocalUserForSubscription(subscription, fallbackUserId = nul
         subscription.id,
         subscriptionStatus,
         expiresAt,
-        createdAt
-      ]
+        createdAt,
+      ],
     );
   }
 
   return inserted.rows[0] || null;
 }
 
-export async function createCheckoutSession({ plan, customerEmail, userId, billingCycle, additionalStates = 0, additionalUsers = 0, consentRecord }) {
+export async function quoteCheckout(input) {
+  const chosen = selection(input);
+  const terms = getSubscriptionConsentTerms(chosen.plan, chosen.cycle);
+  const prices = [
+    [PRICE_IDS[chosen.cycle][terms.planId], 1],
+    [ADD_ON_PRICE_IDS.additionalState, chosen.additionalStates],
+    [ADD_ON_PRICE_IDS.additionalUser, chosen.additionalUsers],
+  ];
+  const items = await Promise.all(
+    prices
+      .filter(([, n]) => n)
+      .map(async ([id, quantity]) => {
+        const p = await stripe.prices.retrieve(id);
+        if (
+          !p.active ||
+          p.currency !== "usd" ||
+          !Number.isInteger(p.unit_amount) ||
+          p.recurring?.interval !==
+            (chosen.cycle === "annual" ? "year" : "month") ||
+          p.recurring.interval_count !== 1
+        )
+          throw Object.assign(new Error("Price unavailable"), {
+            statusCode: 400,
+          });
+        return { id, quantity, unit: p.unit_amount };
+      }),
+  );
+  return saveQuote(disclosure(chosen, terms, items));
+}
+
+export async function createCheckoutSession({
+  plan,
+  customerEmail,
+  userId,
+  billingCycle,
+  additionalStates = 0,
+  additionalUsers = 0,
+  consentRecord,
+}) {
   plan = normalizePlan(plan);
   const cycle = normalizeBillingCycle(billingCycle);
   const priceId = PRICE_IDS[cycle]?.[plan];
-  const extraStateCount = Math.max(Number.parseInt(additionalStates, 10) || 0, 0);
+  const extraStateCount = Math.max(
+    Number.parseInt(additionalStates, 10) || 0,
+    0,
+  );
   const extraUserCount = Math.max(Number.parseInt(additionalUsers, 10) || 0, 0);
 
   if (!plan || !priceId) {
@@ -321,24 +415,110 @@ export async function createCheckoutSession({ plan, customerEmail, userId, billi
   const lineItems = [
     {
       price: priceId,
-      quantity: 1
-    }
+      quantity: 1,
+    },
   ];
 
   if (extraStateCount > 0) {
     lineItems.push({
       price: ADD_ON_PRICE_IDS.additionalState,
-      quantity: extraStateCount
+      quantity: extraStateCount,
     });
   }
 
   if (extraUserCount > 0) {
     lineItems.push({
       price: ADD_ON_PRICE_IDS.additionalUser,
-      quantity: extraUserCount
+      quantity: extraUserCount,
     });
   }
 
+  const proof = consentRecord.proof;
+  if (
+    !proof ||
+    JSON.stringify(lineItems) !==
+      JSON.stringify(
+        proof.items.map((i) => ({ price: i.id, quantity: i.quantity })),
+      )
+  )
+    throw new Error("Quote mismatch");
+  const user = (
+    await query(
+      "SELECT stripe_customer_id,stripe_subscription_id,subscription_status FROM users WHERE id=$1",
+      [userId],
+    )
+  ).rows[0];
+  if (
+    !user ||
+    user.stripe_subscription_id ||
+    ["active", "trialing"].includes(user.subscription_status)
+  )
+    throw Object.assign(
+      new Error("Manage your current subscription in Settings"),
+      { statusCode: 409 },
+    );
+  if (user.stripe_customer_id) {
+    const active = await stripe.subscriptions.list({
+      customer: user.stripe_customer_id,
+      status: "all",
+      limit: 100,
+    });
+    if (
+      active.data.some(
+        (s) => !["canceled", "incomplete_expired"].includes(s.status),
+      )
+    )
+      throw Object.assign(
+        new Error("Subscription already exists. Manage billing in Settings."),
+        { statusCode: 409 },
+      );
+  }
+  const previous = (
+    await query("SELECT * FROM billing_sessions WHERE account=$1", [userId])
+  ).rows[0];
+  if (previous?.session) {
+    const prior = await stripe.checkout.sessions.retrieve(previous.session);
+    if (prior.status === "open") {
+      const old = (
+        await query(
+          "SELECT proof FROM subscription_consents WHERE user_id=$1 AND checkout_session_id=$2 ORDER BY id LIMIT 1",
+          [userId, prior.id],
+        )
+      ).rows[0]?.proof;
+      if (
+        old &&
+        JSON.stringify(old.selection) === JSON.stringify(proof.selection) &&
+        JSON.stringify(old.items) === JSON.stringify(proof.items) &&
+        JSON.stringify(old.versions) === JSON.stringify(proof.versions)
+      ) {
+        return { ...prior, resumed: true };
+      }
+      throw Object.assign(
+        new Error(
+          "Previous checkout still open. Complete it or retry after " +
+            new Date(prior.expires_at * 1000).toISOString(),
+        ),
+        { statusCode: 409 },
+      );
+    }
+    if (prior.status !== "expired")
+      throw Object.assign(
+        new Error("Checkout complete. Sign in or manage billing in Settings."),
+        { statusCode: 409 },
+      );
+    await query(
+      "DELETE FROM billing_sessions WHERE account=$1 AND session=$2",
+      [userId, previous.session],
+    );
+  }
+  const lock = await query(
+    "INSERT INTO billing_sessions VALUES($1,$2,null,now()+interval '32 minutes') ON CONFLICT(account) DO UPDATE SET quote=$2,session=null,expires=excluded.expires WHERE billing_sessions.expires<now() RETURNING account",
+    [userId, proof.quoteId],
+  );
+  if (!lock.rowCount)
+    throw Object.assign(new Error("Checkout already started"), {
+      statusCode: 409,
+    });
   const metadata = {
     userId: userId.toString(),
     planId: plan,
@@ -346,30 +526,40 @@ export async function createCheckoutSession({ plan, customerEmail, userId, billi
     billingCycle: cycle,
     additionalStates: String(extraStateCount),
     additionalUsers: String(extraUserCount),
-    customerEmail: String(customerEmail).trim().toLowerCase(),
-    ...consentMetadata(consentRecord)
+    ...consentMetadata(consentRecord),
   };
 
   try {
-    return await stripe.checkout.sessions.create({
-      mode: "subscription",
-      line_items: lineItems,
-      customer_email: customerEmail,
-      payment_method_collection: "always",
-      client_reference_id: userId.toString(),
-      success_url: `${process.env.FRONTEND_URL}/user-dashboard.html?session_id={CHECKOUT_SESSION_ID}`,
-      cancel_url: `${process.env.FRONTEND_URL}/pricing.html?plan=${plan}&billing=${cycle}&checkout=cancelled`,
-      metadata,
-      subscription_data: {
-        trial_period_days: PLAN_DETAILS[plan]?.trialDays || 3,
-        trial_settings: {
-          end_behavior: {
-            missing_payment_method: "cancel"
-          }
+    const session = await stripe.checkout.sessions.create(
+      {
+        expires_at: Math.floor(Date.now() / 1000) + 1860,
+        mode: "subscription",
+        line_items: lineItems,
+        ...(user.stripe_customer_id
+          ? { customer: user.stripe_customer_id }
+          : { customer_email: customerEmail }),
+        payment_method_collection: "always",
+        client_reference_id: userId.toString(),
+        success_url: `${process.env.FRONTEND_URL}/user-dashboard.html?session_id={CHECKOUT_SESSION_ID}`,
+        cancel_url: `${process.env.FRONTEND_URL}/pricing.html?plan=${plan}&billing=${cycle}&checkout=cancelled`,
+        metadata,
+        subscription_data: {
+          trial_period_days: PLAN_DETAILS[plan]?.trialDays || 3,
+          trial_settings: {
+            end_behavior: {
+              missing_payment_method: "cancel",
+            },
+          },
+          metadata,
         },
-        metadata
-      }
-    });
+      },
+      { idempotencyKey: "checkout-" + proof.quoteId },
+    );
+    await query("UPDATE billing_sessions SET session=$2 WHERE account=$1", [
+      userId,
+      session.id,
+    ]);
+    return session;
   } catch (err) {
     console.error("Stripe checkout error:", err.message);
     const error = new Error("Failed to create checkout session");
@@ -383,7 +573,7 @@ export async function createBillingPortalSessionForUser(userId, returnUrl) {
     `SELECT id, email, stripe_customer_id
      FROM users
      WHERE id = $1`,
-    [userId]
+    [userId],
   );
 
   const user = userResult.rows[0];
@@ -394,7 +584,9 @@ export async function createBillingPortalSessionForUser(userId, returnUrl) {
   }
 
   if (!user.stripe_customer_id) {
-    const error = new Error("Billing portal is not configured yet. Please contact support to cancel.");
+    const error = new Error(
+      "Billing portal is not configured yet. Please contact support to cancel.",
+    );
     error.statusCode = 503;
     throw error;
   }
@@ -402,11 +594,13 @@ export async function createBillingPortalSessionForUser(userId, returnUrl) {
   try {
     return await stripe.billingPortal.sessions.create({
       customer: user.stripe_customer_id,
-      return_url: returnUrl || `${process.env.FRONTEND_URL || ""}/settings`
+      return_url: returnUrl || `${process.env.FRONTEND_URL || ""}/settings`,
     });
   } catch (err) {
     console.warn("Stripe billing portal session failed:", err.message);
-    const error = new Error("Billing portal is not configured yet. Please contact support to cancel.");
+    const error = new Error(
+      "Billing portal is not configured yet. Please contact support to cancel.",
+    );
     error.statusCode = 503;
     throw error;
   }
@@ -432,16 +626,19 @@ export async function syncCheckoutSession(sessionId, userId = null) {
 
   try {
     const session = await stripe.checkout.sessions.retrieve(sessionId);
-    const sessionUserId = session.client_reference_id || session.metadata?.userId;
+    const sessionUserId =
+      session.client_reference_id || session.metadata?.userId;
 
-    if (userId && sessionUserId && String(sessionUserId) !== String(userId)) {
+    if (userId && String(sessionUserId) !== String(userId)) {
       const error = new Error("Checkout session does not belong to this user");
       error.statusCode = 403;
       throw error;
     }
 
     if (session.subscription) {
-      const subscription = await stripe.subscriptions.retrieve(session.subscription);
+      const subscription = await stripe.subscriptions.retrieve(
+        session.subscription,
+      );
       await handleSubscriptionEvent(subscription, sessionUserId || userId);
     }
 
@@ -462,20 +659,25 @@ export async function syncUserSubscriptionFromStripe(userId) {
     `SELECT id, email, plan, lead_state, subscription_status, stripe_subscription_id
      FROM users
      WHERE id = $1`,
-    [userId]
+    [userId],
   );
 
   if (userResult.rows.length === 0) return null;
 
   const user = userResult.rows[0];
   const currentStatus = String(user.subscription_status || "").toLowerCase();
-  if (["active", "trialing"].includes(currentStatus) && user.stripe_subscription_id) {
+  if (
+    ["active", "trialing"].includes(currentStatus) &&
+    user.stripe_subscription_id
+  ) {
     return user;
   }
 
   try {
     if (user.stripe_subscription_id) {
-      const subscription = await stripe.subscriptions.retrieve(user.stripe_subscription_id);
+      const subscription = await stripe.subscriptions.retrieve(
+        user.stripe_subscription_id,
+      );
       await handleSubscriptionEvent(subscription, userId);
       return getSyncedUser(userId);
     }
@@ -484,18 +686,18 @@ export async function syncUserSubscriptionFromStripe(userId) {
 
     const customers = await stripe.customers.list({
       email: user.email,
-      limit: 10
+      limit: 10,
     });
 
     for (const customer of customers.data) {
       const subscriptions = await stripe.subscriptions.list({
         customer: customer.id,
         status: "all",
-        limit: 10
+        limit: 10,
       });
 
       const subscription = subscriptions.data.find((item) =>
-        ["trialing", "active", "past_due", "incomplete"].includes(item.status)
+        ["trialing", "active", "past_due", "incomplete"].includes(item.status),
       );
 
       if (subscription) {
@@ -506,7 +708,10 @@ export async function syncUserSubscriptionFromStripe(userId) {
 
     return user;
   } catch (err) {
-    console.warn(`Stripe subscription sync skipped for user ${userId}:`, err.message);
+    console.warn(
+      `Stripe subscription sync skipped for user ${userId}:`,
+      err.message,
+    );
     return user;
   }
 }
@@ -522,7 +727,7 @@ export async function cancelSubscriptionForUser(userId) {
     `SELECT id, plan, subscription_status, stripe_subscription_id
      FROM users
      WHERE id = $1`,
-    [userId]
+    [userId],
   );
 
   if (userResult.rows.length === 0) {
@@ -539,19 +744,22 @@ export async function cancelSubscriptionForUser(userId) {
     return {
       status: "canceled",
       effectiveImmediately: true,
-      message: "No active Stripe subscription was found. Account access has been canceled."
+      message:
+        "No active Stripe subscription was found. Account access has been canceled.",
     };
   }
 
   try {
     const subscription = await stripe.subscriptions.retrieve(subscriptionId);
     const isTrialing = subscription.status === "trialing";
-    const shouldCancelImmediately = isTrialing || ["incomplete", "past_due", "unpaid"].includes(subscription.status);
+    const shouldCancelImmediately =
+      isTrialing ||
+      ["incomplete", "past_due", "unpaid"].includes(subscription.status);
 
     if (shouldCancelImmediately) {
       await stripe.subscriptions.cancel(subscriptionId, {
         invoice_now: false,
-        prorate: false
+        prorate: false,
       });
       await updateUserPlan(userId, "basic", null, "canceled", null);
 
@@ -560,14 +768,17 @@ export async function cancelSubscriptionForUser(userId) {
         effectiveImmediately: true,
         message: isTrialing
           ? "Your trial was canceled before billing started. You will not be charged."
-          : "Your subscription was canceled immediately."
+          : "Your subscription was canceled immediately.",
       };
     }
 
-    const updatedSubscription = await stripe.subscriptions.update(subscriptionId, {
-      cancel_at_period_end: true,
-      proration_behavior: "none"
-    });
+    const updatedSubscription = await stripe.subscriptions.update(
+      subscriptionId,
+      {
+        cancel_at_period_end: true,
+        proration_behavior: "none",
+      },
+    );
     const expiresAt = getSubscriptionPeriodEnd(updatedSubscription);
 
     await updateUserPlan(
@@ -575,7 +786,7 @@ export async function cancelSubscriptionForUser(userId) {
       getPlanFromPriceId(updatedSubscription.items.data[0].price.id),
       subscriptionId,
       updatedSubscription.status,
-      expiresAt
+      expiresAt,
     );
 
     return {
@@ -583,15 +794,20 @@ export async function cancelSubscriptionForUser(userId) {
       effectiveImmediately: false,
       cancelAtPeriodEnd: updatedSubscription.cancel_at_period_end,
       accessEndsAt: expiresAt,
-      message: "Your subscription will end at the close of the current paid billing period. You will not be charged again."
+      message:
+        "Your subscription will end at the close of the current paid billing period. You will not be charged again.",
     };
   } catch (err) {
-    if (err.type === "StripeInvalidRequestError" && err.code === "resource_missing") {
+    if (
+      err.type === "StripeInvalidRequestError" &&
+      err.code === "resource_missing"
+    ) {
       await updateUserPlan(userId, "basic", null, "canceled", null);
       return {
         status: "canceled",
         effectiveImmediately: true,
-        message: "The Stripe subscription no longer exists. Account access has been canceled."
+        message:
+          "The Stripe subscription no longer exists. Account access has been canceled.",
       };
     }
 
@@ -602,13 +818,19 @@ export async function cancelSubscriptionForUser(userId) {
   }
 }
 
-export async function listStripeSignupRecords({ limit = 100, backfillLocalUsers = false } = {}) {
+export async function listStripeSignupRecords({
+  limit = 100,
+  backfillLocalUsers = false,
+} = {}) {
   try {
-    const normalizedLimit = Math.min(Math.max(Number.parseInt(limit, 10) || 100, 1), 250);
+    const normalizedLimit = Math.min(
+      Math.max(Number.parseInt(limit, 10) || 100, 1),
+      250,
+    );
     const subscriptions = await stripe.subscriptions.list({
       status: "all",
       limit: normalizedLimit,
-      expand: ["data.customer"]
+      expand: ["data.customer"],
     });
 
     const records = [];
@@ -640,22 +862,41 @@ export async function listStripeSignupRecords({ limit = 100, backfillLocalUsers 
         lead_state: null,
         role: "user",
         stripe_customer_id:
-          customer?.id || (typeof subscription.customer === "string" ? subscription.customer : null),
+          customer?.id ||
+          (typeof subscription.customer === "string"
+            ? subscription.customer
+            : null),
         stripe_subscription_id: subscription.id,
         subscription_status: subscription.status || null,
         subscription_expires_at: expiresAt,
-        monthly_price: subscription.items?.data?.[0]?.price?.recurring?.interval === "year"
-          ? Number(((subscription.items?.data?.[0]?.price?.unit_amount || 0) / 100 / 12).toFixed(2))
-          : Number(((subscription.items?.data?.[0]?.price?.unit_amount || 0) / 100).toFixed(2)),
-        billing_interval: subscription.items?.data?.[0]?.price?.recurring?.interval || null,
+        monthly_price:
+          subscription.items?.data?.[0]?.price?.recurring?.interval === "year"
+            ? Number(
+                (
+                  (subscription.items?.data?.[0]?.price?.unit_amount || 0) /
+                  100 /
+                  12
+                ).toFixed(2),
+              )
+            : Number(
+                (
+                  (subscription.items?.data?.[0]?.price?.unit_amount || 0) / 100
+                ).toFixed(2),
+              ),
+        billing_interval:
+          subscription.items?.data?.[0]?.price?.recurring?.interval || null,
         seats: subscription.items?.data?.[0]?.quantity || 1,
         cancel_at_period_end: Boolean(subscription.cancel_at_period_end),
-        created_at: subscription.created ? new Date(subscription.created * 1000).toISOString() : null,
-        updated_at: subscription.created ? new Date(subscription.created * 1000).toISOString() : null,
+        created_at: subscription.created
+          ? new Date(subscription.created * 1000).toISOString()
+          : null,
+        updated_at: subscription.created
+          ? new Date(subscription.created * 1000).toISOString()
+          : null,
         has_access: hasAccess,
         is_local_user: false,
         source: "stripe_only",
-        sync_issue: "Stripe signup is missing from the local users table"
+        sync_issue: "Stripe signup is missing from the local users table",
       });
     }
 
@@ -671,7 +912,7 @@ async function getSyncedUser(userId) {
     `SELECT id, email, plan, lead_state, subscription_status, stripe_subscription_id, subscription_expires_at
      FROM users
      WHERE id = $1`,
-    [userId]
+    [userId],
   );
 
   return result.rows[0] || null;
@@ -685,7 +926,7 @@ export async function handleWebhook(req) {
     event = stripe.webhooks.constructEvent(
       req.body,
       signature,
-      process.env.STRIPE_WEBHOOK_SECRET
+      process.env.STRIPE_WEBHOOK_SECRET,
     );
   } catch (err) {
     const error = new Error(`Webhook Error: ${err.message}`);
@@ -693,98 +934,207 @@ export async function handleWebhook(req) {
     throw error;
   }
 
-  const existing = await getWebhookEventStatus(event.id);
-  if (existing?.status === "processed") {
-    return { eventId: event.id, duplicate: true };
-  }
-  if (existing?.status === "processing" && !existing.stale) {
-    return { eventId: event.id, duplicate: true, status: "processing" };
-  }
+  return processVerifiedEvent(event);
+}
 
-  await recordWebhookEvent(event, "processing");
-
+export async function processVerifiedEvent(event) {
+  const claim = await query(
+    `INSERT INTO stripe_webhook_events(id,type,livemode,status,processed_at,created_at)
+ VALUES($1,$2,$3,'processing',now(),to_timestamp($4))
+ ON CONFLICT(id) DO UPDATE SET status='processing',processed_at=now()
+ WHERE stripe_webhook_events.status='failed' OR (stripe_webhook_events.status='processing' AND stripe_webhook_events.processed_at<now()-interval '10 minutes')
+ RETURNING id`,
+    [event.id, event.type, event.livemode, event.created],
+  );
+  if (!claim.rowCount) return { eventId: event.id, duplicate: true };
   try {
-    switch (event.type) {
-      case "checkout.session.completed":
-        await handleCheckoutCompleted(event.data.object);
-        break;
-      case "customer.subscription.created":
-      case "customer.subscription.updated":
-        await handleSubscriptionEvent(event.data.object);
-        break;
-      case "customer.subscription.deleted":
-        await handleSubscriptionCancellation(event.data.object);
-        break;
-      case "invoice.payment_succeeded":
-        await handlePaymentSucceeded(event.data.object);
-        break;
-      case "invoice.payment_failed":
-        await handlePaymentFailed(event.data.object);
-        break;
-      default:
-        console.log(`Unhandled event type ${event.type}`);
+    const o = event.data.object;
+    if (
+      [
+        "checkout.session.completed",
+        "checkout.session.async_payment_succeeded",
+      ].includes(event.type)
+    )
+      await handleCheckoutCompleted(o);
+    if (
+      [
+        "customer.subscription.created",
+        "customer.subscription.updated",
+        "customer.subscription.deleted",
+      ].includes(event.type)
+    ) {
+      const current = await stripe.subscriptions.retrieve(o.id);
+      const uid = current.metadata?.userId;
+      const other =
+        uid &&
+        (
+          await query(
+            "SELECT 1 FROM users WHERE id=$1 AND stripe_subscription_id<>$2 AND subscription_status IN ('active','trialing')",
+            [uid, o.id],
+          )
+        ).rowCount;
+      if (!other) {
+        if (current.status === "canceled")
+          await handleSubscriptionCancellation(current);
+        else await handleSubscriptionEvent(current);
+      }
     }
-
+    if (
+      [
+        "invoice.paid",
+        "invoice.payment_succeeded",
+        "invoice.payment_failed",
+      ].includes(event.type)
+    ) {
+      const context = await getInvoiceUserContext({
+        ...o,
+        subscription:
+          o.subscription || o.parent?.subscription_details?.subscription,
+      });
+      if (context && context.subscription.status !== "canceled")
+        await handleSubscriptionEvent(context.subscription, context.user.id);
+    }
+    await persist(stripe, event);
+    if (
+      event.type === "checkout.session.completed" ||
+      event.type === "customer.subscription.created"
+    )
+      await reconcileLinks();
     await recordWebhookEvent(event, "processed");
-  } catch (err) {
-    await recordWebhookEvent(event, "failed", err.message);
-    throw err;
+    if (process.env.BILLING_MAIL_ENABLED === "true") kickMail();
+    return { eventId: event.id };
+  } catch (e) {
+    await recordWebhookEvent(event, "failed", "Processing error");
+    throw e;
   }
-
-  return { eventId: event.id };
+}
+let sending;
+function kickMail() {
+  if (!sending)
+    sending = drain(stripe)
+      .catch(() => console.warn("Notice queue unavailable"))
+      .finally(() => {
+        sending = null;
+      });
+  return sending;
+}
+export async function billingWorker() {
+  await query("DELETE FROM billing_codes WHERE expires<now()");
+  await query("DELETE FROM billing_quotes WHERE expires<now()");
+  const failed = await query(
+    "SELECT id FROM stripe_webhook_events WHERE (status='failed' OR status='processing') AND processed_at<now()-interval '10 minutes' AND created_at>now()-interval '29 days' ORDER BY processed_at LIMIT 10",
+  );
+  for (const { id } of failed.rows) {
+    try {
+      await processVerifiedEvent(await stripe.events.retrieve(id));
+    } catch {
+      console.warn("Webhook retry pending", id);
+    }
+  }
+  if (process.env.BILLING_MAIL_ENABLED === "true") await kickMail();
 }
 
 async function handleCheckoutCompleted(session) {
   if (!session.subscription) return;
 
-  const subscription = await stripe.subscriptions.retrieve(session.subscription);
+  const subscription = await stripe.subscriptions.retrieve(
+    session.subscription,
+  );
   await attachStripeIdsToConsent({
     consentId: session.metadata?.consentId,
     userId: Number.parseInt(session.metadata?.userId, 10),
-    stripeCustomerId: typeof session.customer === "string" ? session.customer : session.customer?.id,
-    stripeSubscriptionId: typeof session.subscription === "string" ? session.subscription : session.subscription?.id,
-    checkoutSessionId: session.id
-  }).catch((err) => console.warn("Subscription consent Stripe ID update skipped:", err.message));
+    stripeCustomerId:
+      typeof session.customer === "string"
+        ? session.customer
+        : session.customer?.id,
+    stripeSubscriptionId:
+      typeof session.subscription === "string"
+        ? session.subscription
+        : session.subscription?.id,
+    checkoutSessionId: session.id,
+  }).catch((err) =>
+    console.warn("Subscription consent Stripe ID update skipped:", err.message),
+  );
   await handleSubscriptionEvent(
     subscription,
-    session.client_reference_id || session.metadata?.userId || null
+    session.client_reference_id || session.metadata?.userId || null,
   );
 }
 
 async function handleSubscriptionEvent(subscription, fallbackUserId = null) {
-  console.log(`Subscription ${subscription.id} created/updated for customer ${subscription.customer}`);
+  console.log(
+    `Subscription ${subscription.id} created/updated for customer ${subscription.customer}`,
+  );
 
+  if (subscription.status === "canceled")
+    return handleSubscriptionCancellation(subscription);
+  const linked = subscription.metadata?.userId || fallbackUserId;
+  if (
+    linked &&
+    (
+      await query(
+        "SELECT 1 FROM users WHERE id=$1 AND stripe_subscription_id<>$2 AND subscription_status IN ('active','trialing')",
+        [linked, subscription.id],
+      )
+    ).rowCount
+  )
+    return;
   const plan = getPlanFromPriceId(subscription.items.data[0].price.id);
-  const localUser = await ensureLocalUserForSubscription(subscription, fallbackUserId);
-  const userId = localUser?.id || Number.parseInt(subscription.metadata?.userId || fallbackUserId, 10);
+  const localUser = await ensureLocalUserForSubscription(
+    subscription,
+    fallbackUserId,
+  );
+  const userId =
+    localUser?.id ||
+    Number.parseInt(subscription.metadata?.userId || fallbackUserId, 10);
   const subscriptionStatus = subscription.status;
   const expiresAt = getSubscriptionPeriodEnd(subscription);
 
   if (!Number.isFinite(userId)) {
-    console.warn(`No userId in subscription metadata for subscription ${subscription.id}`);
+    console.warn(
+      `No userId in subscription metadata for subscription ${subscription.id}`,
+    );
     return;
   }
 
-  await updateUserPlan(userId, plan, subscription.id, subscriptionStatus, expiresAt);
+  await updateUserPlan(
+    userId,
+    plan,
+    subscription.id,
+    subscriptionStatus,
+    expiresAt,
+  );
   await attachStripeIdsToConsent({
     consentId: subscription.metadata?.consentId,
     userId,
-    stripeCustomerId: typeof subscription.customer === "string" ? subscription.customer : subscription.customer?.id,
-    stripeSubscriptionId: subscription.id
-  }).catch((err) => console.warn("Subscription consent sync skipped:", err.message));
+    stripeCustomerId:
+      typeof subscription.customer === "string"
+        ? subscription.customer
+        : subscription.customer?.id,
+    stripeSubscriptionId: subscription.id,
+  }).catch((err) =>
+    console.warn("Subscription consent sync skipped:", err.message),
+  );
   console.log(`Updated user ${userId} to plan: ${plan}`);
 }
 
 async function handleSubscriptionCancellation(subscription) {
-  console.log(`Subscription ${subscription.id} cancelled for customer ${subscription.customer}`);
+  console.log(
+    `Subscription ${subscription.id} cancelled for customer ${subscription.customer}`,
+  );
 
   const userId = subscription.metadata?.userId;
   if (!userId) {
-    console.warn(`No userId in subscription metadata for subscription ${subscription.id}`);
+    console.warn(
+      `No userId in subscription metadata for subscription ${subscription.id}`,
+    );
     return;
   }
 
-  await updateUserPlan(userId, "basic", null, "canceled", null);
+  await query(
+    "UPDATE users SET plan='basic',stripe_subscription_id=NULL,subscription_status='canceled',trial_ends_at=NULL,subscription_expires_at=NULL,updated_at=now() WHERE id=$1 AND stripe_subscription_id=$2",
+    [userId, subscription.id],
+  );
   console.log(`Downgraded user ${userId} to basic plan`);
 }
 
@@ -794,17 +1144,21 @@ async function getInvoiceUserContext(invoice) {
     return null;
   }
 
-  const subscription = await stripe.subscriptions.retrieve(invoice.subscription);
+  const subscription = await stripe.subscriptions.retrieve(
+    invoice.subscription,
+  );
   const userId = subscription.metadata?.userId;
 
   if (!userId) {
-    console.warn(`No userId in subscription metadata for invoice ${invoice.id}`);
+    console.warn(
+      `No userId in subscription metadata for invoice ${invoice.id}`,
+    );
     return null;
   }
 
   const userResult = await query(
     "SELECT id, name, email, plan FROM users WHERE id = $1",
-    [userId]
+    [userId],
   );
 
   if (userResult.rows.length === 0) {
@@ -815,66 +1169,17 @@ async function getInvoiceUserContext(invoice) {
   return {
     subscription,
     user: userResult.rows[0],
-    plan: getPlanFromPriceId(subscription.items.data[0].price.id)
+    plan: getPlanFromPriceId(subscription.items.data[0].price.id),
   };
 }
 
-async function handlePaymentSucceeded(invoice) {
-  console.log(`Payment succeeded for invoice ${invoice.id}`);
-
-  try {
-    const context = await getInvoiceUserContext(invoice);
-    if (!context) return;
-
-    await handleSubscriptionEvent(context.subscription, context.user.id);
-
-    const periodEnd = getSubscriptionPeriodEnd(context.subscription);
-    const renewalDate = periodEnd ? new Date(periodEnd).toLocaleDateString("en-US", {
-      year: "numeric",
-      month: "long",
-      day: "numeric"
-    }) : "your next billing date";
-
-    await sendSubscriptionConfirmation({
-      email: context.user.email,
-      userName: context.user.name,
-      plan: context.plan,
-      renewalDate
-    });
-
-    console.log(`Sent subscription confirmation to ${context.user.email}`);
-  } catch (err) {
-    console.error(`Error handling payment succeeded for invoice ${invoice.id}:`, err.message);
-  }
-}
-
-async function handlePaymentFailed(invoice) {
-  console.log(`Payment failed for invoice ${invoice.id}`);
-
-  try {
-    const context = await getInvoiceUserContext(invoice);
-    if (!context) return;
-
-    await handleSubscriptionEvent(context.subscription, context.user.id);
-
-    const failureReason =
-      invoice.last_payment_error?.message ||
-      "Your payment could not be processed";
-
-    await sendPaymentFailedNotification({
-      email: context.user.email,
-      userName: context.user.name,
-      plan: context.plan,
-      reason: failureReason
-    });
-
-    console.log(`Sent payment failure notification to ${context.user.email}`);
-  } catch (err) {
-    console.error(`Error handling payment failed for invoice ${invoice.id}:`, err.message);
-  }
-}
-
-async function updateUserPlan(userId, plan, subscriptionId, subscriptionStatus, expiresAt) {
+async function updateUserPlan(
+  userId,
+  plan,
+  subscriptionId,
+  subscriptionStatus,
+  expiresAt,
+) {
   try {
     const normalizedStatus = String(subscriptionStatus || "").toLowerCase();
     const trialEndsAt = normalizedStatus === "trialing" ? expiresAt : null;
@@ -889,7 +1194,14 @@ async function updateUserPlan(userId, plan, subscriptionId, subscriptionStatus, 
            updated_at = NOW()
        WHERE id = $6
        RETURNING id, email, plan, subscription_status`,
-      [plan, subscriptionId, subscriptionStatus, expiresAt, trialEndsAt, userId]
+      [
+        plan,
+        subscriptionId,
+        subscriptionStatus,
+        expiresAt,
+        trialEndsAt,
+        userId,
+      ],
     );
 
     if (result.rows.length === 0) {

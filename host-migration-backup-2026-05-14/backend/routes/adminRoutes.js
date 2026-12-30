@@ -1,3 +1,4 @@
+import {center} from './evidence.js'
 import { Router } from "express";
 import {
   clearOwnerPreviewSession,
@@ -31,6 +32,7 @@ import { ownerRequired } from "../middleware/ownerMiddleware.js";
 const router = Router();
 
 router.use(authRequired, ownerRequired);
+router.use('/evidence',center)
 
 router.get("/overview", getOwnerOverview);
 router.get("/users", listUsers);
