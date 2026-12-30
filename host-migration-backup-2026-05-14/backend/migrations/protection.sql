@@ -2,6 +2,7 @@ BEGIN;
 CREATE TABLE IF NOT EXISTS billing_install (
  singleton boolean PRIMARY KEY CHECK (singleton), installed_at timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE billing_install ADD COLUMN IF NOT EXISTS recovered_through timestamptz;
 INSERT INTO billing_install(singleton) VALUES(true) ON CONFLICT DO NOTHING;
 CREATE TABLE IF NOT EXISTS billing_owner_binding (
  singleton boolean PRIMARY KEY CHECK (singleton), user_id bigint NOT NULL UNIQUE

@@ -28,7 +28,7 @@ try {
           !(await query("SELECT 1 FROM evidence_log WHERE key=$1", [row.id]))
             .rowCount
         )
-          await persist(stripe, row, "import");
+          await persist(stripe, row, "import", query, { linkedOnly: true });
       } else {
         const snapshot = [
           "subscription",
@@ -48,6 +48,8 @@ try {
             data: { object: row },
           },
           "import",
+          query,
+          { linkedOnly: true },
         );
       }
     }

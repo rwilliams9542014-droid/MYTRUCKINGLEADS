@@ -113,7 +113,13 @@ export async function enrich(stripe, o) {
   const dispute = o.object === "dispute" ? o.id : null;
   return { customer, sub, invoice, charge: chargeId, intent, dispute };
 }
-export async function persist(stripe, event, source = "stripe", db = query) {
+export async function persist(
+  stripe,
+  event,
+  source = "stripe",
+  db = query,
+  { linkedOnly = false } = {},
+) {
   const o = event.data.object;
   if (
     ![
@@ -138,10 +144,11 @@ export async function persist(stripe, event, source = "stripe", db = query) {
     )
   ).rows;
   const account = matched.length === 1 ? matched[0].id : null;
+  if (linkedOnly && !account) return false;
   const facts = normalize(o);
   if (source === "import" && event.id.startsWith("snapshot:"))
     facts.observedSnapshot = true;
-  await db(
+  const saved = await db(
     `INSERT INTO evidence_log(key,account,source,kind,occurred,customer,sub,invoice,charge,intent,dispute,facts)
  VALUES($1,$2,$3,$4,to_timestamp($5),$6,$7,$8,$9,$10,$11,$12) ON CONFLICT(key) DO NOTHING`,
     [
@@ -163,7 +170,7 @@ export async function persist(stripe, event, source = "stripe", db = query) {
     dispute &&
     account &&
     event.type === "charge.dispute.created" &&
-    source === "stripe"
+    (source === "stripe" || source === "reconciliation")
   ) {
     const { prepare, dossier } = await import("./report.js");
     const review = prepare(await dossier(account, dispute, db));
@@ -181,7 +188,17 @@ export async function persist(stripe, event, source = "stripe", db = query) {
       ],
     );
   }
-  if (source === "import") return;
+  if (source === "import") return Boolean(saved.rowCount);
+  if (source === "reconciliation") {
+    if (dispute)
+      await schedule(db, {
+        account,
+        event,
+        refs,
+        current: await stripe.disputes.retrieve(dispute),
+      });
+    return Boolean(saved.rowCount);
+  }
 
   if (dispute || account) {
     const current = dispute

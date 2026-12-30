@@ -1,3 +1,4 @@
+import {startRecovery} from './services/billingRecovery.js'
 import {initializeBilling} from './services/billingStartup.js'
 import {receiveDelivery} from './services/delivery.js'
 import {billingWorker, stripe} from './services/stripeService.js'
@@ -571,6 +572,7 @@ async function runStartupTasks() {
     await initializeBilling();
     billingReady = true;
     startInventory(stripe);
+    startRecovery(stripe);
     if (!process.env.RAILWAY_ENVIRONMENT_NAME || process.env.RAILWAY_ENVIRONMENT_NAME === "production" || process.env.BILLING_MAIL_ENABLED === "true") {
       setInterval(() => billingWorker().catch(() => console.warn("Billing worker retry pending")), 60000).unref();
     }
