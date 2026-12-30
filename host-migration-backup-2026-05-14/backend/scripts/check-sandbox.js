@@ -1,3 +1,4 @@
+import { requiredEvents } from "../services/billingInventory.js";
 // No mutations, purchases, emails or database queries.
 import Stripe from "stripe";
 
@@ -53,30 +54,7 @@ for await (const item of stripe.webhookEndpoints.list({ limit: 100 })) {
   count++;
   if (item.livemode !== false) throw Error("Expected a test endpoint");
   console.log("Webhook API version", item.api_version || "account default");
-  const missing = [
-    "checkout.session.completed",
-    "checkout.session.async_payment_succeeded",
-    "checkout.session.async_payment_failed",
-    "customer.subscription.created",
-    "customer.subscription.updated",
-    "customer.subscription.deleted",
-    "customer.subscription.trial_will_end",
-    "invoice.created",
-    "invoice.finalized",
-    "invoice.paid",
-    "invoice.payment_succeeded",
-    "invoice.payment_failed",
-    "payment_intent.succeeded",
-    "payment_intent.payment_failed",
-    "charge.succeeded",
-    "charge.refunded",
-    "charge.dispute.created",
-    "charge.dispute.updated",
-    "charge.dispute.closed",
-    "refund.created",
-    "refund.updated",
-    "refund.failed",
-  ].filter(
+  const missing = requiredEvents.filter(
     (e) =>
       !item.enabled_events.includes("*") && !item.enabled_events.includes(e),
   );

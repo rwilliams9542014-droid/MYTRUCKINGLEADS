@@ -1,6 +1,7 @@
 import {initializeBilling} from './services/billingStartup.js'
 import {receiveDelivery} from './services/delivery.js'
-import {billingWorker} from './services/stripeService.js'
+import {billingWorker, stripe} from './services/stripeService.js'
+import {startInventory} from './services/billingInventory.js'
 import {track} from './services/activity.js'
 import dotenv from "dotenv";
 import { fileURLToPath } from "url";
@@ -569,6 +570,7 @@ async function runStartupTasks() {
     await ensureOperationalTables();
     await initializeBilling();
     billingReady = true;
+    startInventory(stripe);
     if (!process.env.RAILWAY_ENVIRONMENT_NAME || process.env.RAILWAY_ENVIRONMENT_NAME === "production" || process.env.BILLING_MAIL_ENABLED === "true") {
       setInterval(() => billingWorker().catch(() => console.warn("Billing worker retry pending")), 60000).unref();
     }
