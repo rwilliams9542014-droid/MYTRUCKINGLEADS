@@ -160,7 +160,9 @@ export const api = {
     body: JSON.stringify(typeof payload === "string" ? { plan: payload } : payload),
   }),
   getCheckoutStatus: (sessionId) => apiRequest(`/api/billing/checkout-status?${queryString({ sessionId })}`),
-  cancelSubscription: () => apiRequest("/api/billing/cancel", {
+  cancellationPreview: () => apiRequest("/api/billing/history/cancel-preview"),
+  cancelSubscription: (confirmation) => apiRequest("/api/billing/cancel", {
+    body:JSON.stringify({confirmation}),
     method: "POST",
   }),
   createBillingPortalSession: () => apiRequest("/api/billing/create-portal-session", {

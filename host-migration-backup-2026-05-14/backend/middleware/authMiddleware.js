@@ -63,14 +63,8 @@ async function loadUserForRequest(userId, req) {
     }
   }
 
-  const normalizedPlan = normalizePlan(user.plan);
-  if (user.plan !== normalizedPlan) {
-    await query("UPDATE users SET plan = $1, updated_at = NOW() WHERE id = $2", [normalizedPlan, user.id]);
-    user.plan = normalizedPlan;
-  } else {
-    user.plan = normalizedPlan;
-  }
-
+  // Leave the persisted legacy tier intact. Feature checks normalize it in memory.
+  user.plan = normalizePlan(user.plan);
   let effectiveUser = await loadEffectiveTeamUser(user);
   effectiveUser = await hydrateTrialAccessUser(effectiveUser);
 

@@ -1,5 +1,5 @@
 import { ValidationError } from "../middleware/errorHandler.js";
-import { normalizePlan } from "./planAccess.js";
+
 import { normalizeUSStateCode } from "./usStates.js";
 
 export const OWNER_PREVIEW_COOKIE = "owner_preview_access";
@@ -36,7 +36,9 @@ function previewExpiryForStatus(status) {
 }
 
 export function normalizeOwnerPreviewInput(input = {}, fallbackUser = {}) {
-  const plan = normalizePlan(input.plan || fallbackUser.plan || "premium");
+  // A preview is a UI simulation. Do not pass its tier through current price aliases.
+  const requested = String(input.plan || fallbackUser.plan || "premium").trim().toLowerCase();
+  const plan = ({starter:"basic",agency:"premium","producer-pro":"pro"})[requested] || requested;
   if (!PREVIEW_PLANS.has(plan)) {
     throw new ValidationError("Preview plan must be Starter, Pro, or Agency Unlimited.");
   }

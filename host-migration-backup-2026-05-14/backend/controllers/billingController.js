@@ -130,7 +130,7 @@ export async function cancelBillingSubscription(req, res) {
       return res.status(401).json({ error: "Authentication required" });
     }
 
-    const result = await cancelSubscriptionForUser(userId);
+    const result = await cancelSubscriptionForUser(userId, { confirmation: req.body?.confirmation });
     res.json({ success: true, ...result });
   } catch (err) {
     console.error("Subscription cancellation error:", err);

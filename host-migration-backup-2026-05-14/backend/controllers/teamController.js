@@ -1,3 +1,4 @@
+import {isOwnerUser} from '../utils/ownerAccess.js'
 import bcrypt from "bcryptjs";
 import crypto from "node:crypto";
 import jwt from "jsonwebtoken";
@@ -55,7 +56,7 @@ function buildInviteUrl(req, token) {
 }
 
 function canOwnerUseTeamLogins(owner) {
-  return normalizePlan(owner?.plan) === "premium" && hasActiveSubscription(owner);
+  return owner?.plan === "premium" && hasActiveSubscription(owner);
 }
 
 function requireTeamOwner(req, res) {
@@ -124,7 +125,7 @@ function buildInviteResponse(invite) {
     name: invite.name,
     role: normalizeRole(invite.role),
     status: invite.status,
-    plan: normalizePlan(invite.owner_plan),
+    plan: invite.owner_plan === "premium" ? "premium" : normalizePlan(invite.owner_plan),
     expiresAt: invite.invite_expires_at,
     ownerName: invite.owner_name,
     ownerEmail: invite.owner_email,
@@ -183,7 +184,10 @@ export async function inviteTeamMember(req, res, next) {
     if (!requireTeamOwner(req, res)) return;
 
     const access = getPlanAccessSummary(req.user);
-    if (access.userLimit !== null) {
+    // Only the stored, active legacy Agency Unlimited entitlement qualifies.
+    // Never infer unlimited seats from a preview, posted plan or the Pro alias.
+    const account = await loadOwnerAccount(req.user.id);
+    if (req.user.owner_preview_active || !canOwnerUseTeamLogins(account)) {
       return res.status(403).json({
         error: "Upgrade to Agency Unlimited to add team logins.",
         access,
@@ -308,6 +312,7 @@ export async function acceptTeamInvite(req, res, next) {
     const phone = validatePhone(req.body.phone);
     const email = validateEmail(req.body.email);
 
+    if(isOwnerUser({username,email}))return next(new ConflictError('Account identifier reserved'))
     if (email !== invite.email) {
       return next(new ValidationError("This invitation must be accepted with the invited email address."));
     }

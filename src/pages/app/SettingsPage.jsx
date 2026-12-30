@@ -92,14 +92,12 @@ export default function SettingsPage() {
     setSubscriptionMessage("");
     setSubscriptionError("");
 
-    const confirmed = window.confirm(
-      "Cancel your free trial or subscription? If you are in a trial, it will be canceled before billing starts. If you have a paid subscription, access continues until the end of the current billing period when Stripe allows it. This stops future renewals and does not request a refund."
-    );
-    if (!confirmed) return;
-
     setCancelLoading(true);
     try {
-      const result = await api.cancelSubscription();
+      const preview=await api.cancellationPreview()
+      if(!preview.confirmation){setSubscriptionMessage(preview.message);return}
+      if(!window.confirm(preview.message))return
+      const result = await api.cancelSubscription(preview.confirmation);
       await refreshUser();
       setSubscriptionMessage(result.message || "Your subscription cancellation request was processed.");
     } catch (err) {

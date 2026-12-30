@@ -62,26 +62,35 @@ function save(blob, name) {
   setTimeout(() => URL.revokeObjectURL(a.href), 30000);
 }
 function Links({ path, row }) {
+  const [error, setError] = useState("");
+  async function openDocument(type, ref) {
+    try {
+      const url = path + "/document/" + type + "/" + encodeURIComponent(ref);
+      const { ticket } = await apiRequest(url, post({}));
+      window.location.assign(url + "?ticket=" + encodeURIComponent(ticket));
+    } catch (e) {
+      setError(e.message);
+    }
+  }
   return (
-    <span className="flex gap-3 underline">
+    <span className="flex flex-wrap gap-3 underline">
       {row.charge && (
-        <a
-          target="_blank"
-          rel="noreferrer"
-          href={path + "/document/receipt/" + row.charge}
+        <button
+          type="button"
+          onClick={() => openDocument("receipt", row.charge)}
         >
           Receipt
-        </a>
+        </button>
       )}
       {row.invoice && (
-        <a
-          target="_blank"
-          rel="noreferrer"
-          href={path + "/document/invoice/" + row.invoice}
+        <button
+          type="button"
+          onClick={() => openDocument("invoice", row.invoice)}
         >
           Invoice PDF
-        </a>
+        </button>
       )}
+      {error && <span role="alert">{error}</span>}
     </span>
   );
 }
@@ -160,6 +169,8 @@ export function CustomerBilling({ refresh }) {
 function Review({ path, row }) {
   const [reason, choose] = useState(row.facts.reason);
   const [note, edit] = useState("");
+  const [attach, setAttach] = useState(false);
+  const [busy, setBusy] = useState(false);
   const [review, show] = useState();
   const [message, status] = useState("");
   const [part, select] = useState("all");
@@ -179,12 +190,24 @@ function Review({ path, row }) {
     const confirm =
       action === "draft" &&
       window.confirm(
-        "Reviewed the verified records and warnings? Save evidence text to Stripe as an unsubmitted draft?",
+        attach
+          ? "Upload the full combined PDF, including customer information, to Stripe and save an unsubmitted draft?"
+          : "Save the reviewed evidence text in Stripe as an unsubmitted draft?",
       );
-    if (action === "draft" && !confirm) return;
+    if (busy || (action === "draft" && !confirm)) return;
+    setBusy(true);
+    status("");
     try {
       const response = await fetch(url, {
-        ...post({ action, reason, note, part, digest: review.digest, confirm }),
+        ...post({
+          action,
+          reason,
+          note,
+          part,
+          digest: review.digest,
+          confirm,
+          attach,
+        }),
         headers: { "Content-Type": "application/json" },
       });
       if (!response.ok)
@@ -196,6 +219,8 @@ function Review({ path, row }) {
       else status((await response.json()).message);
     } catch (e) {
       status(e.message);
+    } finally {
+      setBusy(false);
     }
   }
   return (
@@ -235,6 +260,14 @@ function Review({ path, row }) {
               </details>
             ) : null,
           )}
+          <label className="flex gap-2">
+            <input
+              type="checkbox"
+              checked={attach}
+              onChange={(e) => setAttach(e.target.checked)}
+            />
+            Include the combined PDF in the Stripe draft after confirmation
+          </label>
           <textarea
             className={input + " w-full"}
             placeholder="Add a factual owner statement for review"
@@ -267,22 +300,22 @@ function Review({ path, row }) {
           <div className="flex flex-wrap gap-3">
             <button
               className={btn + " bg-cyan-800 text-white"}
-              disabled={review.reason !== reason}
+              disabled={busy || review.reason !== reason}
               onClick={() => generate("pdf")}
             >
               Generate Dispute Evidence PDF
             </button>
             <button
               className={btn}
-              disabled={review.reason !== reason}
+              disabled={busy || review.reason !== reason}
               onClick={() => generate("draft")}
             >
               Prepare Stripe Dispute Response
             </button>
           </div>
           <p>
-            Draft saves text only. Review attachments, fees and deadlines in
-            Stripe before submitting.
+            The section selector applies to downloads. Review attachments, fees
+            and deadlines in Stripe before submitting.
           </p>
         </>
       )}

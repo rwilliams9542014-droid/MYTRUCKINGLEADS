@@ -196,7 +196,7 @@ async function main() {
     assert.equal(inviteLookupResponse.body.invite.email, inviteEmail);
     assert.equal(inviteLookupResponse.body.invite.plan, "premium");
 
-    const acceptedUsername = randomHandle("teammember");
+    const acceptedUsername = randomHandle("member");
     const acceptResponse = await callController(acceptTeamInvite, {
       body: {
         token: invitedMember.invite_token,

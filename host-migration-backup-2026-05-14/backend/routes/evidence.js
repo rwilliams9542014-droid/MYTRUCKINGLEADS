@@ -1,3 +1,4 @@
+import { issue, valid, cancellationTerms } from "../services/billingGuards.js";
 import { Router } from "express";
 import { query } from "../config/db.js";
 import { stripe } from "../services/stripeService.js";
@@ -239,6 +240,10 @@ center.post(
     const d = await stripe.disputes.retrieve(dispute);
     if (
       !openCase(d) ||
+      !d.evidence_details?.due_by ||
+      d.amount !== data.d.facts.amount ||
+      d.currency !== data.d.facts.currency ||
+      d.reason !== data.d.facts.reason ||
       d.evidence_details?.due_by * 1000 <= Date.now() ||
       d.charge !== data.d.charge ||
       d.evidence_details.has_evidence
@@ -254,23 +259,60 @@ center.post(
         review.intro + "\n" + String(note || "").slice(0, 1800),
     };
 
-    if (review.lines[3])
+    let fileHash;
+    if (req.body.attach === true) {
+      const file = await pdf(review, { note, part: "all" });
+      fileHash = sha(file);
+      const uploaded = await stripe.files.create(
+        {
+          purpose: "dispute_evidence",
+          file: {
+            data: file,
+            name: "evidence-" + dispute + ".pdf",
+            type: "application/pdf",
+          },
+        },
+        { idempotencyKey: sha("attachment:" + dispute + fileHash) },
+      );
+      evidence.uncategorized_file = uploaded.id;
+    }
+    if (!fileHash && review.lines[3])
       evidence.access_activity_log = review.lines[3]
         .slice(1)
         .join("\n")
         .slice(0, 10000);
-    await stripe.disputes.update(
-      dispute,
-      { submit: false, evidence },
-      { idempotencyKey: sha(dispute + JSON.stringify(evidence)) },
-    );
+    try {
+      await stripe.disputes.update(
+        dispute,
+        { submit: false, evidence },
+        { idempotencyKey: sha(dispute + JSON.stringify(evidence)) },
+      );
+    } catch (error) {
+      if (error.code === "dispute_evidence_page_limit_exceeded")
+        return res
+          .status(422)
+          .json({
+            error:
+              "Stripe rejected the compiled page count. Shorten the owner note or save a text-only draft and review smaller sections in Stripe.",
+          });
+      throw error;
+    }
     await query(
       "INSERT INTO evidence_log(account,actor,source,kind,facts) VALUES($1,$2,'admin','evidence.drafted',$3)",
-      [id, String(req.owner.id), { dispute, digest }],
+      [
+        id,
+        String(req.owner.id),
+        {
+          dispute,
+          digest,
+          fileHash,
+          attachment: evidence.uncategorized_file,
+          textHash: sha(evidence.uncategorized_text),
+        },
+      ],
     );
     res.json({
-      message:
-        "Draft saved. Review and attach files in Stripe. Nothing submitted.",
+      message: "Draft saved. Review all evidence in Stripe. Nothing submitted.",
     });
   }),
 );
@@ -330,6 +372,33 @@ billing.get(
     res.json(result);
   }),
 );
+billing.get(
+  "/cancel-preview",
+  wrap(async (req, res) => {
+    const actor = req.user.id;
+    const user = await one(
+      "SELECT stripe_subscription_id,stripe_customer_id FROM users WHERE id=$1",
+      actor,
+    );
+    if (!user?.stripe_subscription_id)
+      return res
+        .status(409)
+        .json({
+          error:
+            "No Stripe subscription is linked to this account. Please contact billing support.",
+        });
+    const sub = await stripe.subscriptions.retrieve(
+      user.stripe_subscription_id,
+    );
+    if (!user.stripe_customer_id || user.stripe_customer_id !== sub.customer)
+      return res.sendStatus(403);
+    const { message, resource } = cancellationTerms(sub);
+    res.json({
+      message,
+      confirmation: resource ? issue("cancel", actor, resource) : null,
+    });
+  }),
+);
 const documentLink = wrap(async (req, res) => {
   const id = req.params.id || req.user.id;
   const { type, ref } = req.params;
@@ -345,6 +414,17 @@ const documentLink = wrap(async (req, res) => {
     ref,
   );
   if (!u?.stripe_customer_id) return res.sendStatus(404);
+  const resource = [String(id), type, ref];
+  if (req.method === "POST") {
+    if (
+      !req.is("application/json") ||
+      req.get("sec-fetch-site") === "cross-site"
+    )
+      return res.sendStatus(403);
+    return res.json({ ticket: issue("document", req.user.id, resource) });
+  }
+  if (!valid(req.query.ticket, "document", req.user.id, resource))
+    return res.sendStatus(403);
   const o = await (invoice ? stripe.invoices : stripe.charges).retrieve(ref);
   if (o.customer !== u.stripe_customer_id) return res.sendStatus(403);
   const url = invoice ? o.invoice_pdf : o.receipt_url;
@@ -354,3 +434,5 @@ const documentLink = wrap(async (req, res) => {
 });
 billing.get("/document/:type/:ref", documentLink);
 center.get("/:id/document/:type/:ref", documentLink);
+billing.post("/document/:type/:ref", documentLink);
+center.post("/:id/document/:type/:ref", documentLink);

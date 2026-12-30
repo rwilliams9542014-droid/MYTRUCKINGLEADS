@@ -34,7 +34,7 @@ test("isolated signup, signed webhook replay, access boundaries and owner report
     const r = await db.query(sql, args);
     return { ...r, rowCount: r.affectedRows || r.rows.length };
   };
-  const { stripe, quoteCheckout, handleWebhook } =
+  const { stripe, quoteCheckout, handleWebhook, cancelSubscriptionForUser } =
     await import("../services/stripeService.js");
   const { signup } = await import("../controllers/authController.js");
   const { center, billing } = await import("../routes/evidence.js");
@@ -289,8 +289,14 @@ test("isolated signup, signed webhook replay, access boundaries and owner report
     400,
   );
   let updates = 0;
+  stripe.files.create = async ({ purpose, file }) => {
+    assert.equal(purpose, "dispute_evidence");
+    assert.equal(file.data.subarray(0, 5).toString(), "%PDF-");
+    return { id: "file_fixture" };
+  };
   stripe.disputes.update = async (id, payload) => {
     assert.equal(payload.submit, false);
+    assert.equal(payload.evidence.uncategorized_file, "file_fixture");
     updates++;
   };
   assert.equal(
@@ -299,11 +305,60 @@ test("isolated signup, signed webhook replay, access boundaries and owner report
         action: "draft",
         digest: review.digest,
         confirm: true,
+        attach: true,
       })
     ).status,
     200,
   );
   assert.equal(updates, 1);
+  const ticketPath = "/self/document/receipt/ch_Fake";
+  assert.equal((await get(ticketPath, "1")).status, 403);
+  const ticket = (await (await get(ticketPath, "1", {})).json()).ticket;
+  assert.ok(ticket);
+  charge.receipt_url = "https://pay.stripe.com/receipts/fictional";
+  const redirect = await fetch(
+    "http://127.0.0.1:" +
+      server.address().port +
+      ticketPath +
+      "?ticket=" +
+      ticket,
+    { headers: { actor: "1" }, redirect: "manual" },
+  );
+  assert.equal(redirect.status, 302);
+  assert.equal(redirect.headers.get("location"), charge.receipt_url);
+  await db.exec("UPDATE users SET stripe_subscription_id='sub_x' WHERE id=1");
+  const sub = {
+    id: "sub_x",
+    customer: "cus_x",
+    status: "trialing",
+    trial_end: charge.created + 259200,
+    current_period_end: charge.created + 259200,
+    items: { data: [{ price: { id: "price_fake" } }] },
+  };
+  stripe.subscriptions.retrieve = async () => sub;
+  const preview = async () => (await get("/self/cancel-preview", "1")).json();
+  const trial = await preview();
+  sub.status = "active";
+  await assert.rejects(
+    () => cancelSubscriptionForUser(1, trial),
+    /details changed/,
+  );
+  stripe.subscriptions.update = async (id, data) => {
+    assert.equal(data.cancel_at_period_end, true);
+    return { ...sub, ...data };
+  };
+  assert.equal(
+    (await cancelSubscriptionForUser(1, await preview())).effectiveImmediately,
+    false,
+  );
+  sub.status = "trialing";
+  stripe.subscriptions.cancel = async (id, data) => {
+    assert.equal(data.invoice_now, false);
+  };
+  assert.equal(
+    (await cancelSubscriptionForUser(1, await preview())).effectiveImmediately,
+    true,
+  );
   assert.equal((await get("/owner/1/disclosure/1")).status, 200);
   assert.equal((await get("/owner/2/disclosure/1")).status, 404);
   for (const enabled of [true, false]) {

@@ -291,7 +291,7 @@ export async function pdf(
   const buf = await done;
   if (
     !pages ||
-    pages > Number(process.env.DISPUTE_MAX_PAGES || 17) ||
+    pages > Math.min(49,Number(process.env.DISPUTE_MAX_PAGES)||17) ||
     buf.length > 4500000 ||
     buf.subarray(0, 5).toString() !== "%PDF-"
   )

@@ -1,3 +1,4 @@
+import { valid, cancellationTerms } from "./billingGuards.js";
 import { disclosure, selection, saveQuote } from "./disclosure.js";
 import { getSubscriptionConsentTerms } from "./subscriptionConsentService.js";
 import crypto from "crypto";
@@ -716,7 +717,7 @@ export async function syncUserSubscriptionFromStripe(userId) {
   }
 }
 
-export async function cancelSubscriptionForUser(userId) {
+export async function cancelSubscriptionForUser(userId, review = null) {
   if (!userId) {
     const error = new Error("User ID required");
     error.statusCode = 400;
@@ -724,7 +725,7 @@ export async function cancelSubscriptionForUser(userId) {
   }
 
   const userResult = await query(
-    `SELECT id, plan, subscription_status, stripe_subscription_id
+    `SELECT id, plan, subscription_status, stripe_customer_id, stripe_subscription_id
      FROM users
      WHERE id = $1`,
     [userId],
@@ -739,6 +740,11 @@ export async function cancelSubscriptionForUser(userId) {
   const user = userResult.rows[0];
   const subscriptionId = user.stripe_subscription_id;
 
+  if (review && !subscriptionId)
+    throw Object.assign(
+      Error("Subscription changed. Refresh billing details."),
+      { statusCode: 409 },
+    );
   if (!subscriptionId) {
     await updateUserPlan(userId, "basic", null, "canceled", null);
     return {
@@ -751,6 +757,22 @@ export async function cancelSubscriptionForUser(userId) {
 
   try {
     const subscription = await stripe.subscriptions.retrieve(subscriptionId);
+    if (review) {
+      const { resource } = cancellationTerms(subscription);
+      if (
+        !user.stripe_customer_id ||
+        subscription.customer !== user.stripe_customer_id ||
+        !resource ||
+        !valid(review.confirmation, "cancel", userId, resource)
+      ) {
+        throw Object.assign(
+          Error(
+            "Billing details changed or confirmation expired. Please review again.",
+          ),
+          { statusCode: 409 },
+        );
+      }
+    }
     const isTrialing = subscription.status === "trialing";
     const shouldCancelImmediately =
       isTrialing ||
@@ -798,6 +820,8 @@ export async function cancelSubscriptionForUser(userId) {
         "Your subscription will end at the close of the current paid billing period. You will not be charged again.",
     };
   } catch (err) {
+    if (review && (err.statusCode === 409 || err.code === "resource_missing"))
+      throw err;
     if (
       err.type === "StripeInvalidRequestError" &&
       err.code === "resource_missing"
